@@ -1,0 +1,46 @@
+name: build-sdxl-image-crane
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  append:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install crane
+        run: |
+          curl -sL https://github.com/google/go-containerregistry/releases/download/v0.20.4/go-containerregistry_Linux_x86_64.tar.gz -o /tmp/crane.tgz
+          tar -xzf /tmp/crane.tgz -C /tmp crane
+          sudo install -m 0755 /tmp/crane /usr/local/bin/crane
+          crane version
+
+      - name: Log in to GHCR
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | crane auth login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Build layers
+        run: |
+          set -euo pipefail
+          mkdir -p work layers
+          make_layer () {
+            local url="$1" destdir="$2" fname="$3" out="$4"
+            mkdir -p "work/$destdir"
+            curl -fL --retry 3 -o "work/$destdir/$fname" "$url"
+            tar --owner=0 --group=0 --numeric-owner -cf "layers/$out" -C work "$destdir"
+            rm -rf work
+            mkdir -p work
+          }
+          make_layer "https://huggingface.co/RunDiffusion/Juggernaut-XL-v9/resolve/main/Juggernaut-XL_v9_RunDiffusionPhoto_v2.safetensors" "comfyui/models/checkpoints" "Juggernaut-XL_v9_RunDiffusionPhoto_v2.safetensors" "checkpoint.tar"
+          ls -la layers
+
+      - name: Append and push
+        run: |
+          crane append -b runpod/worker-comfyui:5.8.6-base-cuda12.8.1 -f layers/checkpoint.tar -t ghcr.io/tacknpop-jpg/runpod-sdxl-photo:v1
+          crane manifest ghcr.io/tacknpop-jpg/runpod-sdxl-photo:v1 | head -c 2000
